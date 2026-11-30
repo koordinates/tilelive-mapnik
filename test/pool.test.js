@@ -82,3 +82,53 @@ describe('Pool', function() {
         });
     });
 });
+
+describe('Pool memory', function() {
+
+    it('does not allocate images for renders still waiting for a map', function(done) {
+        var Image = mapnik.Image;
+        var render = mapnik.Map.prototype.render;
+        var allocated = 0;
+        var started = 0;
+        var maxWaiting = 0;
+        mapnik.Image = new Proxy(Image, {
+            construct: function(target, args) {
+                allocated++;
+                maxWaiting = Math.max(maxWaiting, allocated - started);
+                return new target(args[0], args[1]);
+            }
+        });
+        mapnik.Map.prototype.render = function() {
+            started++;
+            return render.apply(this, arguments);
+        };
+        function restore() {
+            mapnik.Image = Image;
+            mapnik.Map.prototype.render = render;
+        }
+        var poolSize = 2;
+        new mapnik_backend({
+            pathname: path.join(__dirname, 'data', 'world.xml'),
+            mml: {},
+            query: { poolSize: poolSize, metatile: 1, internal_cache: false }
+        }, function(err, source) {
+            if (err) { restore(); return done(err); }
+            var remaining = 16;
+            var failed;
+            for (var x = 0; x < 4; x++) {
+                for (var y = 0; y < 4; y++) {
+                    source.getTile(2, x, y, finish);
+                }
+            }
+            function finish(err) {
+                failed = failed || err;
+                if (--remaining) return;
+                restore();
+                if (failed) return done(failed);
+                assert.equal(allocated, 16);
+                assert.ok(maxWaiting <= poolSize, maxWaiting + ' images were allocated ahead of their render');
+                source.close(done);
+            }
+        });
+    });
+});
